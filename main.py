@@ -15,7 +15,6 @@ from aiogram.types import ChatMemberUpdated, Message, Update, User
 from fastapi import FastAPI, Header, HTTPException, Request
 
 from automation import run_message_automation, stats, temp_mute_user
-from support.support_chat import generate_support_reply
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("anivora")
@@ -150,29 +149,7 @@ async def on_reply_temp_ban(message: Message) -> None:
 
 @dp.message(F.text & ~F.text.startswith("/"))
 async def on_text_automation(message: Message) -> None:
-    if await run_message_automation(message):
-        return
-
-    bot_info = await bot.me()
-    text = message.text or ""
-    replied_to_bot = bool(
-        message.reply_to_message
-        and message.reply_to_message.from_user
-        and message.reply_to_message.from_user.id == bot_info.id
-    )
-    mentioned = bool(bot_info.username and f"@{bot_info.username}".lower() in text.lower())
-
-    user = message.from_user
-    reply = await generate_support_reply(
-        text=text,
-        user_name=user.full_name if user else "User",
-        chat_id=message.chat.id,
-        user_id=user.id if user else 0,
-        is_private=(message.chat.type == "private"),
-        addressed_to_bot=(replied_to_bot or mentioned),
-    )
-    if reply:
-        await message.reply(reply)
+    await run_message_automation(message)
 
 
 @dp.chat_member(ChatMemberUpdatedFilter(member_status_changed=JOIN_TRANSITION))
