@@ -3,13 +3,14 @@ import hashlib
 import html
 import logging
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatMemberStatus, ParseMode
-from aiogram.filters import CommandStart, JOIN_TRANSITION, ChatMemberUpdatedFilter
+from aiogram.filters import Command, CommandStart, JOIN_TRANSITION, ChatMemberUpdatedFilter
 from aiogram.types import ChatMemberUpdated, Message, Update, User
 from fastapi import FastAPI, Header, HTTPException, Request
 
@@ -28,20 +29,32 @@ WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET") or hashlib.sha256(BOT_TOKEN.encode(
 WEBSITE_URL = "https://anivora.ct.ws"
 
 WELCOME_TEXT = (
-    "Welcome {name} ! AniVoraApp group mein aapka swagat hai . "
-    "Yahan aapko Anime , Hollywood , Bollywood , South Movies aur Live TV ke updates milenge .\n\n"
-    f"Download Website : {WEBSITE_URL}"
+    "👋 Welcome {name} ! ✨ AniVoraApp group mein aapka swagat hai .\n"
+    "🎬 Yahan aapko Anime , Hollywood , Bollywood , South Movies aur Live TV ke updates milenge .\n\n"
+    f"🌐 Download Website : {WEBSITE_URL}"
 )
 
-LEFT_TEXT = "Bye {name} ! Group chhodne ke liye dhanyavaad , phir milenge ."
-KICKED_TEXT = "Alert : {name} ko group se kick / remove kar diya gaya hai ."
+LEFT_TEXT = "👋 Bye {name} ! Group chhodne ke liye dhanyavaad , phir milenge ."
+KICKED_TEXT = "🚨 Alert : {name} ko group se kick / remove kar diya gaya hai ."
+
+LINK_REPLY_TEXT = (
+    "🔗 AniVoraApp Download Link:\n"
+    f"{WEBSITE_URL}"
+)
+
+LINK_KEYWORDS_RE = re.compile(
+    r"\b(apk|app|download|link|links|install|file|setup|website|site|url)\b",
+    re.IGNORECASE,
+)
 
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 
 DEDUPE_SECONDS = 30
+LINK_COOLDOWN_SECONDS = 20
 recent_join: dict[tuple[int, int], float] = {}
 recent_exit: dict[tuple[int, int], float] = {}
+recent_link_reply: dict[tuple[int, int], float] = {}
 
 
 def _mention(user: User) -> str:
@@ -96,9 +109,34 @@ async def notify_exit(chat_id: int, user: User, kicked: bool) -> None:
 @dp.message(CommandStart())
 async def on_start(message: Message) -> None:
     await message.answer(
-        "AniVora Gate Bot chalu hai !\n\n"
-        f"Download Website : {WEBSITE_URL}"
+        "✨ AniVora Gate Bot chalu hai !\n\n"
+        f"🌐 Download Website : {WEBSITE_URL}"
     )
+
+
+@dp.message(Command("link", "website"))
+async def on_link_cmd(message: Message) -> None:
+    await message.reply(LINK_REPLY_TEXT)
+
+
+@dp.message(F.text & ~F.text.startswith("/"))
+async def on_link_keywords(message: Message) -> None:
+    text = (message.text or "").strip()
+    if not text or not LINK_KEYWORDS_RE.search(text):
+        return
+
+    # Group mein har message par spam na ho isliye user+chat cooldown
+    if message.chat.type != "private" and message.from_user:
+        now = time.monotonic()
+        for key, seen in list(recent_link_reply.items()):
+            if now - seen > LINK_COOLDOWN_SECONDS:
+                del recent_link_reply[key]
+        key = (message.chat.id, message.from_user.id)
+        if key in recent_link_reply:
+            return
+        recent_link_reply[key] = now
+
+    await message.reply(LINK_REPLY_TEXT)
 
 
 @dp.chat_member(ChatMemberUpdatedFilter(member_status_changed=JOIN_TRANSITION))
