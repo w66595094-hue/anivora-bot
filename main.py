@@ -31,7 +31,6 @@ BOT_TOKEN = (os.getenv("BOT_TOKEN") or DEFAULT_BOT_TOKEN).strip()
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN set nahi hai")
 
-# Sirf aapki Telegram ID(s) yahan/env mein rakhein (comma separated)
 ADMIN_IDS = {
     int(x.strip())
     for x in (os.getenv("ADMIN_IDS") or "").split(",")
@@ -68,7 +67,6 @@ def _is_admin(user_id: int | None) -> bool:
         return False
     if ADMIN_IDS:
         return user_id in ADMIN_IDS
-    # Agar ADMIN_IDS env set nahi hai, to pehla jo /admin khole usko lock mat karo—sirf DM mein warning do
     return False
 
 
@@ -89,9 +87,9 @@ def _load_state() -> dict:
     return data
 
 
-def _save_state(state: dict) -> None:
+def _save_state(current: dict) -> None:
     try:
-        STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+        STATE_FILE.write_text(json.dumps(current), encoding="utf-8")
     except Exception:
         log.exception("State file write error")
 
@@ -211,7 +209,11 @@ async def on_setapk(message: Message) -> None:
     if not _is_admin(uid):
         return
 
-    doc = message.reply_to_message.document if (message.reply_to_message and message.reply_to_message.document) else None
+    doc = (
+        message.reply_to_message.document
+        if (message.reply_to_message and message.reply_to_message.document)
+        else None
+    )
     if doc:
         state["apk_file_id"] = doc.file_id
         state["apk_filename"] = doc.file_name or "AniVora-3.5.0.apk"
@@ -295,4 +297,90 @@ async def on_admin_cb(callback: CallbackQuery) -> None:
         target = state.get("target_chat_id", "")
         if not target:
             await callback.answer("Target group set nahi hai", show_alert=True)
-            
+            return
+        try:
+            ok = await drop_apk_to_chat(int(target))
+            await callback.answer("APK drop ho gaya !" if ok else "APK set nahi hai", show_alert=True)
+        except Exception as exc:
+            await callback.answer(f"Error: {exc}", show_alert=True)
+
+
+@dp.message(Command("apk"))
+async def on_apk_cmd(message: Message) -> None:
+    if not state.get("apk_file_id"):
+        await message.answer(f"APK abhi set nahi hai .\nWebsite : {WEBSITE_URL}")
+        return
+    await drop_apk_to_chat(message.chat.id, reply_to_message_id=message.message_id)
+
+
+@dp.message(F.text.casefold().in_({"apk", "app", "download"}))
+async def on_apk_text(message: Message) -> None:
+    if not state.get("apk_file_id"):
+        return
+    await drop_apk_to_chat(message.chat.id, reply_to_message_id=message.message_id)
+
+
+@dp.chat_member(ChatMemberUpdatedFilter(member_status_changed=JOIN_TRANSITION))
+async def on_chat_member_join(event: ChatMemberUpdated) -> None:
+    await welcome(event.chat.id, event.new_chat_member.user)
+
+
+@dp.chat_member()
+async def on_chat_member_exit(event: ChatMemberUpdated) -> None:
+    old_status = event.old_chat_member.status
+    new_status = event.new_chat_member.status
+    user = event.old_chat_member.user
+
+    if old_status in {ChatMemberStatus.MEMBER, ChatMemberStatus.RESTRICTED, ChatMemberStatus.ADMINISTRATOR}:
+        if new_status == ChatMemberStatus.KICKED:
+            await notify_exit(event.chat.id, user, kicked=True)
+        elif new_status == ChatMemberStatus.LEFT:
+            await notify_exit(event.chat.id, user, kicked=False)
+
+
+@dp.message(F.new_chat_members)
+async def on_new_members(message: Message) -> None:
+    for user in message.new_chat_members:
+        await welcome(message.chat.id, user)
+
+
+@dp.message(F.left_chat_member)
+async def on_left_member(message: Message) -> None:
+    await notify_exit(message.chat.id, message.left_chat_member, kicked=False)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if BASE_URL:
+        await bot.set_webhook(
+            url=BASE_URL + WEBHOOK_PATH,
+            secret_token=WEBHOOK_SECRET,
+            allowed_updates=["message", "chat_member", "callback_query"],
+        )
+        log.info("Webhook set: %s", BASE_URL + WEBHOOK_PATH)
+    else:
+        log.warning("WEBHOOK_URL nahi mila, webhook set nahi hua")
+    yield
+    await bot.session.close()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/")
+async def root():
+    return {"status": "ok", "bot": "AniVora Gate Bot"}
+
+
+@app.api_route("/health", methods=["GET", "HEAD"])
+async def health():
+    return {"status": "ok"}
+
+
+@app.post(WEBHOOK_PATH)
+async def webhook(request: Request, x_telegram_bot_api_secret_token: str = Header(default="")):
+    if x_telegram_bot_api_secret_token != WEBHOOK_SECRET:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    update = Update.model_validate(await request.json(), context={"bot": bot})
+    await dp.feed_update(bot, update)
+    return {"ok": True}
