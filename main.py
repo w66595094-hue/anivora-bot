@@ -23,7 +23,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("anivora")
 
-BOT_TOKEN = os.getenv("BOT_TOKEN") or "9050021328:AAEW_wOASJzM2YmGc-TaWvCzewQxykqlTYs"
+BOT_TOKEN = os.getenv("BOT_TOKEN") or "9070985122:AAHEpZs1TYASAz6XqMuBJwkwix2PT-n4ZD0"
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN environment variable set नहीं है")
 
