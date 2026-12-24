@@ -29,9 +29,17 @@ WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET") or hashlib.sha256(BOT_TOKEN.encode(
 WEBSITE_URL = "https://anivora.ct.ws"
 
 WELCOME_TEXT = (
-    "👋 Welcome {name} ! ✨ AniVoraApp group mein aapka swagat hai .\n"
-    "🎬 Yahan aapko Anime , Hollywood , Bollywood , South Movies aur Live TV ke updates milenge .\n\n"
-    f"🌐 Download Website : {WEBSITE_URL}"
+    "👋 Welcome {name} ! ✨\n"
+    "\u200b\n"
+    "AniVoraApp group mein aapka swagat hai .\n"
+    "\u200b\n"
+    "🎬 Yahan aapko Anime , Hollywood , Bollywood , South \n"
+    "\u200b\n"
+    "Movies aur Live TV ke updates milenge .\n"
+    "\u200b\n"
+    f"🌐 Download Website : {WEBSITE_URL}\n"
+    "\u200b\n"
+    "\u200b"
 )
 
 LEFT_TEXT = "👋 Bye {name} ! Group chhodne ke liye dhanyavaad , phir milenge ."
@@ -125,7 +133,6 @@ async def on_link_keywords(message: Message) -> None:
     if not text or not LINK_KEYWORDS_RE.search(text):
         return
 
-    # Group mein har message par spam na ho isliye user+chat cooldown
     if message.chat.type != "private" and message.from_user:
         now = time.monotonic()
         for key, seen in list(recent_link_reply.items()):
