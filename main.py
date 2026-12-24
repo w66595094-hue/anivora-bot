@@ -10,9 +10,11 @@ from contextlib import asynccontextmanager
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatMemberStatus, ParseMode
-from aiogram.filters import Command, CommandStart, JOIN_TRANSITION, ChatMemberUpdatedFilter
+from aiogram.filters import CommandStart, JOIN_TRANSITION, ChatMemberUpdatedFilter
 from aiogram.types import ChatMemberUpdated, Message, Update, User
 from fastapi import FastAPI, Header, HTTPException, Request
+
+from automation import run_message_automation, stats, temp_mute_user
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("anivora")
@@ -45,28 +47,25 @@ WELCOME_TEXT = (
 LEFT_TEXT = "👋 Bye {name} ! Group chhodne ke liye dhanyavaad , phir milenge ."
 KICKED_TEXT = "🚨 Alert : {name} ko group se kick / remove kar diya gaya hai ."
 
-LINK_REPLY_TEXT = (
-    "🔗 AniVoraApp Download Link:\n"
-    f"{WEBSITE_URL}"
-)
-
-LINK_KEYWORDS_RE = re.compile(
-    r"\b(apk|app|download|link|links|install|file|setup|website|site|url)\b",
-    re.IGNORECASE,
-)
+BAN_CMD_RE = re.compile(r"^/?(ban|mute)(?:\s+(\d+)\s*h?)?$", re.IGNORECASE)
 
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 
 DEDUPE_SECONDS = 30
-LINK_COOLDOWN_SECONDS = 20
 recent_join: dict[tuple[int, int], float] = {}
 recent_exit: dict[tuple[int, int], float] = {}
-recent_link_reply: dict[tuple[int, int], float] = {}
 
 
 def _mention(user: User) -> str:
     return f'<a href="tg://user?id={user.id}">{html.escape(user.full_name)}</a>'
+
+
+async def _is_admin_sender(message: Message) -> bool:
+    if message.chat.type == "private" or not message.from_user:
+        return False
+    member = await bot.get_chat_member(message.chat.id, message.from_user.id)
+    return member.status in {ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR}
 
 
 async def welcome(chat_id: int, user: User) -> None:
@@ -86,6 +85,7 @@ async def welcome(chat_id: int, user: User) -> None:
     name = _mention(user)
     try:
         await bot.send_message(chat_id, WELCOME_TEXT.format(name=name))
+        stats.welcomes += 1
     except Exception:
         recent_join.pop(key, None)
         log.exception("Welcome message nahi gaya (chat %s)", chat_id)
@@ -109,6 +109,7 @@ async def notify_exit(chat_id: int, user: User, kicked: bool) -> None:
     text = KICKED_TEXT.format(name=name) if kicked else LEFT_TEXT.format(name=name)
     try:
         await bot.send_message(chat_id, text)
+        stats.exits += 1
     except Exception:
         recent_exit.pop(key, None)
         log.exception("Exit message nahi gaya (chat %s)", chat_id)
@@ -122,28 +123,33 @@ async def on_start(message: Message) -> None:
     )
 
 
-@dp.message(Command("link", "website"))
-async def on_link_cmd(message: Message) -> None:
-    await message.reply(LINK_REPLY_TEXT)
+@dp.message(F.text & F.reply_to_message)
+async def on_reply_temp_ban(message: Message) -> None:
+    text = (message.text or "").strip()
+    m = BAN_CMD_RE.match(text)
+    if not m:
+        return
+
+    if not await _is_admin_sender(message):
+        return
+
+    target = message.reply_to_message.from_user
+    if not target or target.is_bot:
+        await message.reply("Kisi user ke message par reply karke `ban 3h` likho.")
+        return
+
+    hours = int(m.group(2)) if m.group(2) else 3
+    ok, info = await temp_mute_user(bot, message.chat.id, target.id, hours=hours)
+    mention = _mention(target)
+    if ok:
+        await message.reply(f"⛔ {mention} ko {info}")
+    else:
+        await message.reply(f"⚠️ {mention} par {info}")
 
 
 @dp.message(F.text & ~F.text.startswith("/"))
-async def on_link_keywords(message: Message) -> None:
-    text = (message.text or "").strip()
-    if not text or not LINK_KEYWORDS_RE.search(text):
-        return
-
-    if message.chat.type != "private" and message.from_user:
-        now = time.monotonic()
-        for key, seen in list(recent_link_reply.items()):
-            if now - seen > LINK_COOLDOWN_SECONDS:
-                del recent_link_reply[key]
-        key = (message.chat.id, message.from_user.id)
-        if key in recent_link_reply:
-            return
-        recent_link_reply[key] = now
-
-    await message.reply(LINK_REPLY_TEXT)
+async def on_text_automation(message: Message) -> None:
+    await run_message_automation(message)
 
 
 @dp.chat_member(ChatMemberUpdatedFilter(member_status_changed=JOIN_TRANSITION))
@@ -200,7 +206,7 @@ async def root():
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 async def health():
-    return {"status": "ok"}
+    return {"status": "ok", "stats": stats.__dict__}
 
 
 @app.post(WEBHOOK_PATH)
