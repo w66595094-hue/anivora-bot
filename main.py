@@ -8,12 +8,10 @@ from contextlib import asynccontextmanager
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ParseMode
+from aiogram.enums import ChatMemberStatus, ParseMode
 from aiogram.filters import CommandStart, JOIN_TRANSITION, ChatMemberUpdatedFilter
 from aiogram.types import (
     ChatMemberUpdated,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
     Message,
     Update,
     User,
@@ -32,27 +30,27 @@ BASE_URL = (os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").
 WEBHOOK_PATH = "/webhook"
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET") or hashlib.sha256(BOT_TOKEN.encode()).hexdigest()
 
-WEBSITE_URL = "http://anivora.ct.ws"
-CHANNEL_URL = "https://t.me/anivoraofficial6"
+WEBSITE_URL = "https://anivora.ct.ws"
 
 WELCOME_TEXT = (
-    "Welcome {name}! AniVoraApp ग्रुप में आपका स्वागत है। "
-    "यहाँ आपको Anime, Hollywood, Bollywood, South Movies और Live TV के अपडेट्स मिलेंगे।\n\n"
-    f"🌐 Download Website: {WEBSITE_URL}\n"
-    f"📢 Channel: {CHANNEL_URL}"
+    "Welcome {name} !  AniVoraApp group mein aapka swagat hai . "
+    "Yahan aapko Anime , Hollywood , Bollywood , South Movies aur Live TV ke updates milenge .\n\n"
+    f"Download Website : {WEBSITE_URL}"
 )
 
-KEYBOARD = InlineKeyboardMarkup(
-    inline_keyboard=[
-        [InlineKeyboardButton(text="AniVora Official Channel", url=CHANNEL_URL)],
-    ]
-)
+LEFT_TEXT = "Bye {name} !  Group chhodne ke liye dhanyavaad , phir milenge ."
+KICKED_TEXT = "Alert :  {name} ko group se kick / remove kar diya gaya hai ."
 
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 
 DEDUPE_SECONDS = 30
-recent: dict[tuple[int, int], float] = {}
+recent_join: dict[tuple[int, int], float] = {}
+recent_exit: dict[tuple[int, int], float] = {}
+
+
+def _mention(user: User) -> str:
+    return f'<a href="tg://user?id={user.id}">{html.escape(user.full_name)}</a>'
 
 
 async def welcome(chat_id: int, user: User) -> None:
@@ -60,42 +58,81 @@ async def welcome(chat_id: int, user: User) -> None:
         return
 
     now = time.monotonic()
-    for key, seen in list(recent.items()):
+    for key, seen in list(recent_join.items()):
         if now - seen > DEDUPE_SECONDS:
-            del recent[key]
+            del recent_join[key]
 
     key = (chat_id, user.id)
-    if key in recent:
+    if key in recent_join:
         return
-    recent[key] = now
+    recent_join[key] = now
 
-    name = f'<a href="tg://user?id={user.id}">{html.escape(user.full_name)}</a>'
+    name = _mention(user)
     try:
-        await bot.send_message(chat_id, WELCOME_TEXT.format(name=name), reply_markup=KEYBOARD)
+        await bot.send_message(chat_id, WELCOME_TEXT.format(name=name))
     except Exception:
-        recent.pop(key, None)
+        recent_join.pop(key, None)
         log.exception("Welcome message nahi gaya (chat %s)", chat_id)
+
+
+async def notify_exit(chat_id: int, user: User, kicked: bool) -> None:
+    if user.is_bot:
+        return
+
+    now = time.monotonic()
+    for key, seen in list(recent_exit.items()):
+        if now - seen > DEDUPE_SECONDS:
+            del recent_exit[key]
+
+    key = (chat_id, user.id)
+    if key in recent_exit:
+        return
+    recent_exit[key] = now
+
+    name = _mention(user)
+    text = KICKED_TEXT.format(name=name) if kicked else LEFT_TEXT.format(name=name)
+    try:
+        await bot.send_message(chat_id, text)
+    except Exception:
+        recent_exit.pop(key, None)
+        log.exception("Exit message nahi gaya (chat %s)", chat_id)
 
 
 @dp.message(CommandStart())
 async def on_start(message: Message) -> None:
     await message.answer(
-        "AniVora Gate Bot चालू है!\n\n"
-        f"🌐 Download Website: {WEBSITE_URL}\n"
-        f"📢 Channel: {CHANNEL_URL}",
-        reply_markup=KEYBOARD,
+        "AniVora Gate Bot chalu hai !\n\n"
+        f"Download Website : {WEBSITE_URL}"
     )
 
 
 @dp.chat_member(ChatMemberUpdatedFilter(member_status_changed=JOIN_TRANSITION))
-async def on_chat_member(event: ChatMemberUpdated) -> None:
+async def on_chat_member_join(event: ChatMemberUpdated) -> None:
     await welcome(event.chat.id, event.new_chat_member.user)
+
+
+@dp.chat_member()
+async def on_chat_member_exit(event: ChatMemberUpdated) -> None:
+    old_status = event.old_chat_member.status
+    new_status = event.new_chat_member.status
+    user = event.old_chat_member.user
+
+    if old_status in {ChatMemberStatus.MEMBER, ChatMemberStatus.RESTRICTED, ChatMemberStatus.ADMINISTRATOR}:
+        if new_status == ChatMemberStatus.KICKED:
+            await notify_exit(event.chat.id, user, kicked=True)
+        elif new_status == ChatMemberStatus.LEFT:
+            await notify_exit(event.chat.id, user, kicked=False)
 
 
 @dp.message(F.new_chat_members)
 async def on_new_members(message: Message) -> None:
     for user in message.new_chat_members:
         await welcome(message.chat.id, user)
+
+
+@dp.message(F.left_chat_member)
+async def on_left_member(message: Message) -> None:
+    await notify_exit(message.chat.id, message.left_chat_member, kicked=False)
 
 
 @asynccontextmanager
